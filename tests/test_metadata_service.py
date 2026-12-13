@@ -103,3 +103,85 @@ class MetadataTests(unittest.TestCase):
                 self.assertEqual(service.cache[service.key(library,host.queue[1])],'ISO 400')
                 host.queue.pop(0);service.update();self.assertEqual(host.details[1].text,'ISO 400')
             finally:service.shutdown();until(lambda:not host.tasks)
+
+
+class MetadataSchedulingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        photos = base / 'photos'
+        photos.mkdir()
+        for i in range(4):
+            Image.new('RGB', (20, 30)).save(photos / f'{i}.jpg')
+        self.library = Library(base / 'work')
+        self.library.scan(photos)
+        until(lambda: not self.library.job['running'])
+        host = self.host = Host(self.library)
+        host.inflight = set()
+        host.details = [Label(), Label()]
+        host.metadata_reader = Reader()
+        host.metadata_reader.release.set()
+        self.jobs = []
+        host.submit = lambda work, ok, fail, pool, priority: self.jobs.append((work, ok, fail))
+        self.service = MetadataService(host)
+        self.service.timer.stop()
+        self.addCleanup(self.service.shutdown)
+
+    def test_rating_page_is_sampled_once_on_main_thread_before_dispatch(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        threads = []
+
+        def nearby(limit):
+            threads.append(threading.get_ident())
+            return self.host.queue[:limit]
+
+        self.host.rating_active = True
+        self.host.rating_page = SimpleNamespace(active=True, nearby_photos=nearby, camera_info=Label())
+        self.service.update()
+        work, done, _ = self.jobs.pop()
+        with ThreadPoolExecutor(1) as pool:
+            rows = pool.submit(work).result(timeout=3)
+        self.assertEqual(threads, [threading.get_ident()])
+        done(rows)
+        self.assertEqual(self.host.rating_page.camera_info.text, self.host.queue[0]['name'])
+
+    def test_clear_cancels_queued_reads_before_they_touch_disk(self):
+        self.service.update()
+        work, done, _ = self.jobs.pop()
+        self.service.clear()
+        done(work())
+        self.assertFalse(self.host.metadata_reader.calls)
+        self.assertFalse(self.service.cache)
+        self.assertEqual(len(self.jobs), 1)
+
+    def test_no_longer_visible_selection_drops_waiting_batch(self):
+        self.service.update()
+        work, done, _ = self.jobs.pop()
+        self.host.stack.index = 1
+        self.service.update()
+        done(work())
+        self.assertFalse(self.host.metadata_reader.calls)
+        self.assertFalse(self.jobs)
+
+    def test_new_delete_cancels_waiting_read_and_reschedules_remaining_rows(self):
+        self.service.update()
+        work, done, _ = self.jobs.pop()
+        deleted = self.host.queue.pop(0)
+        self.host.inflight.add(deleted['id'])
+        self.service.update()
+        done(work())
+        self.assertFalse(self.host.metadata_reader.calls)
+        work, done, _ = self.jobs.pop()
+        done(work())
+        self.assertEqual(self.host.metadata_reader.calls, [[p['path'] for p in self.host.queue]])
+
+    def test_short_response_backoff_preserves_the_rows_that_were_read(self):
+        self.host.metadata_reader.read_many = lambda paths: ['ISO 100']
+        self.service.update()
+        work, done, _ = self.jobs.pop()
+        done(work())
+        self.assertEqual(self.host.details[1].text, 'ISO 100')
+        self.assertEqual(len(self.service.retries), len(self.host.queue) - 1)
+        self.assertFalse(self.jobs, 'truncated batches must not cause a tight retry loop')

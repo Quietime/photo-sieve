@@ -36,3 +36,54 @@ class XmpQueueTest(unittest.TestCase):
         calls=[]
         with patch('xmp_queue.sync_out',side_effect=lambda records,pid,**fields:calls.append(fields)):self.drain()
         self.assertEqual(calls,[{'stars':1},{'stars':5}]);self.assertEqual(self.host.pending_ops,0)
+
+    def test_failed_fields_join_new_edits_without_automatic_retry_loop(self):
+        self.queue.schedule(1, stars=2, label='Red')
+        with patch('xmp_queue.sync_out', side_effect=OSError('temporary error')) as writer:
+            self.queue.flush()
+            self.drain()
+            self.assertEqual(writer.call_count, 1)
+        self.assertEqual(self.host.pending_ops, 0)
+        self.assertIn(1, self.tools.xmp_errors)
+        self.queue.schedule(1, stars=5)
+        with patch('xmp_queue.sync_out') as writer:
+            self.queue.flush()
+            self.drain()
+            writer.assert_called_once_with(self.tools.records, 1, stars=5, label='Red')
+        self.assertNotIn(1, self.tools.xmp_errors)
+
+    def test_edit_queued_during_failed_batch_keeps_unsynced_field(self):
+        self.queue.schedule(1, stars=0)
+        self.queue.flush()
+        self.queue.schedule(1, label='')
+        with patch('xmp_queue.sync_out', side_effect=[OSError('temporary error'), None]) as writer:
+            self.drain()
+            self.assertEqual(writer.call_args_list[-1].kwargs, {'stars': 0, 'label': ''})
+        self.assertEqual(self.host.pending_ops, 0)
+        self.assertFalse(self.tools.syncing)
+
+    def test_manual_resolution_prevents_replaying_old_fields(self):
+        self.queue.schedule(1, stars=3)
+        with patch('xmp_queue.sync_out', side_effect=OSError('conflict')):
+            self.queue.flush()
+            self.drain()
+        self.tools.xmp_errors.pop(1)
+        self.queue.schedule(1, label='Blue')
+        with patch('xmp_queue.sync_out') as writer:
+            self.queue.flush()
+            self.drain()
+            writer.assert_called_once_with(self.tools.records, 1, label='Blue')
+
+    def test_failed_fields_do_not_leak_to_another_library_using_same_id(self):
+        self.queue.schedule(1, stars=3)
+        with patch('xmp_queue.sync_out', side_effect=OSError('conflict')):
+            self.queue.flush()
+            self.drain()
+        self.host.library = object()
+        self.tools.records = SimpleNamespace(library=self.host.library)
+        self.tools.xmp_errors = {1: 'different conflict'}
+        self.queue.schedule(1, label='Blue')
+        with patch('xmp_queue.sync_out') as writer:
+            self.queue.flush()
+            self.drain()
+            writer.assert_called_once_with(self.tools.records, 1, label='Blue')

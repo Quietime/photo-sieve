@@ -16,7 +16,9 @@ CREATE TABLE IF NOT EXISTS work_history(seq INTEGER PRIMARY KEY,photo_id INTEGER
 VERSION=1
 
 def signature(image):
-    gray=ImageOps.grayscale(image).resize((9,8),Image.Resampling.BILINEAR);v=list(gray.getdata());bits=0
+    gray = ImageOps.grayscale(image).resize((9, 8), Image.Resampling.BILINEAR)
+    v = gray.tobytes()  # One byte per grayscale sample, in row order.
+    bits = 0
     for y in range(8):
         for x in range(8):bits=(bits<<1)|int(v[y*9+x]>v[y*9+x+1])
     small=image.convert('RGB').resize((24,24),Image.Resampling.BILINEAR)
