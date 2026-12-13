@@ -42,3 +42,12 @@ design-lab/dist/
 
 # Generated review captures
 design-lab/proposal/evidence/inspection/
+
+# Local experiments and machine-specific tool state
+design-lab/verification/
+design-lab/proposal/
+design-lab/resources/
+design-lab/phone-controller-direction/
+design-lab/library-installation.json
+design-lab/skills-lock.json
+design-lab/PHONE-CONTROLLER-DESIGN.md

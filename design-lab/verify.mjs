@@ -1,9 +1,10 @@
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {mkdir,writeFile} from 'node:fs/promises';
-const out=process.env.PHOTOSIEVE_LAB_OUTPUT||'/workspace/shared/downloads/design-tools';
+const out=process.env.PHOTOSIEVE_LAB_OUTPUT||fileURLToPath(new URL('./verification',import.meta.url));
 await mkdir(out,{recursive:true});
-const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM||'/usr/bin/chromium',headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
+const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM||undefined,headless:true,args:['--enable-unsafe-swiftshader','--use-angle=swiftshader']});
 const page=await browser.newPage({viewport:{width:1120,height:850}});
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 try{
